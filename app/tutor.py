@@ -80,12 +80,85 @@ def reference_json(row: dict) -> str:
     }, ensure_ascii=False)
 
 
+# ---------------------------------------------------------------- поиск похожего примера (RAG)
+# ТЗ разрешает класть в образ «индекс для поиска». Для новой задачи ищем в открытых данных задачу
+# той же темы (сходство текста условия без чисел) и даём модели её эталонный разбор как образец.
+# Готовые ответы не подставляем: модель пишет разбор сама, под свои числа и ответ ученика.
+# Если похожей темы нет (сходство ниже порога), модель отвечает без образца, как раньше.
+
+_NUM_RE = re.compile(r"[−\-+]?\d+(?:[.,]\d+)?")
+
+
+def _grams(text: str, n: int = 4) -> dict:
+    t = " " + re.sub(r"\s+", " ", _NUM_RE.sub("0", text.lower())).strip() + " "
+    out: dict = {}
+    for i in range(len(t) - n + 1):
+        out[t[i:i + n]] = out.get(t[i:i + n], 0) + 1
+    return out
+
+
+class Retriever:
+    def __init__(self, paths=None, threshold: float | None = None):
+        import math
+        self.threshold = float(os.getenv("RAG_THRESHOLD", "0.6")) if threshold is None else threshold
+        paths = paths or [ROOT / "data" / "train.csv", ROOT / "data" / "synthetic.csv"]
+        self.rows = []
+        for path in paths:
+            if Path(path).exists():
+                with open(path, encoding="utf-8") as f:
+                    self.rows += [r for r in csv.DictReader(f) if r.get("ref_diagnosis")]
+        grams = [_grams(r["task"]) for r in self.rows]
+        df: dict = {}
+        for g in grams:
+            for k in g:
+                df[k] = df.get(k, 0) + 1
+        n = max(len(self.rows), 1)
+        self.idf = {k: math.log(n / v) + 1.0 for k, v in df.items()}
+        self.norms, self.post = [], {}   # обратный индекс: n-грамма -> [(номер записи, вес)]
+        for i, g in enumerate(grams):
+            v = {k: c * self.idf[k] for k, c in g.items()}
+            self.norms.append(math.sqrt(sum(x * x for x in v.values())) or 1.0)
+            for k, x in v.items():
+                self.post.setdefault(k, []).append((i, x))
+        self.ok = [str(r.get("is_correct", "")).lower() == "true" if r.get("is_correct")
+                   else is_same_answer(r["student_answer"], r["correct_answer"]) for r in self.rows]
+
+    def find(self, row: dict):
+        """Самый похожий пример того же языка и того же вида (ответ верный / неверный) или None."""
+        import math
+        q = {k: c * self.idf.get(k, 1.0) for k, c in _grams(row.get("task", "")).items()}
+        qn = math.sqrt(sum(x * x for x in q.values())) or 1.0
+        correct = is_same_answer(row.get("student_answer", ""), row.get("correct_answer", ""))
+        score: dict = {}
+        for k, x in q.items():
+            for i, w in self.post.get(k, ()):
+                score[i] = score.get(i, 0.0) + x * w
+        best, best_s = None, 0.0
+        for i, sc in score.items():
+            r = self.rows[i]
+            if r["language"] != row.get("language") or self.ok[i] != correct:
+                continue
+            if r["task"] == row.get("task") and r.get("id") == row.get("id"):
+                continue   # при обучении не показываем модели ту же самую запись
+            sim = sc / (qn * self.norms[i])
+            if sim > best_s:
+                best, best_s = r, sim
+        if best is None or best_s < self.threshold:
+            return None, best_s
+        return {**best, "_rag": True}, best_s
+
+
 def build_messages(row: dict, fewshot: list[dict], reminder: str | None = None) -> list[dict]:
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    rag = [ex for ex in fewshot if ex.get("_rag")]
     for ex in fewshot:
-        messages.append({"role": "user", "content": user_message(ex)})
-        messages.append({"role": "assistant", "content": reference_json(ex)})
-    content = user_message(row) + (f"\n{reminder}" if reminder else "")
+        if not ex.get("_rag"):
+            messages.append({"role": "user", "content": user_message(ex)})
+            messages.append({"role": "assistant", "content": reference_json(ex)})
+    content = user_message(row)
+    for ex in rag:   # образец похожей задачи: коротко, только эталонный разбор (меньше токенов в промпте)
+        content += f"\nОбразец разбора похожей задачи: {reference_json(ex)}"
+    content += f"\n{reminder}" if reminder else ""
     messages.append({"role": "user", "content": content})
     return messages
 
@@ -335,6 +408,18 @@ class HFBackend:
                                      skip_special_tokens=True)
 
 
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "diagnosis": {"type": "string"},
+        "hint_steps": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4},
+        "check_question": {"type": "string"},
+    },
+    "required": ["diagnosis", "hint_steps", "check_question"],
+    "additionalProperties": False,
+}
+
+
 class LlamaCppBackend:
     """llama-server внутри Docker-образа (OpenAI-совместимый /v1/chat/completions)."""
 
@@ -345,16 +430,32 @@ class LlamaCppBackend:
         self.url = os.getenv("LLAMA_URL", "http://127.0.0.1:8081") + "/v1/chat/completions"
         self.max_tokens = int(os.getenv("MAX_NEW_TOKENS", "256"))
         self.timeout = float(os.getenv("LLAMA_TIMEOUT", "24"))   # ответ дольше 30 с жюри считает пустым
+        # JSON-схема: llama-server превращает её в грамматику и на этапе генерации не даёт модели
+        # выйти из формата ТЗ (три поля, 2–4 подсказки, без лишнего текста). Скорость не меняется.
+        self.use_schema = os.getenv("JSON_SCHEMA", "1") == "1"
+
+    def _post(self, body: dict, timeout: float):
+        resp = self.requests.post(self.url, timeout=timeout, json=body)
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
 
     def generate(self, row: dict, fewshot: list[dict], reminder=None, timeout=None) -> str:
-        resp = self.requests.post(self.url, timeout=timeout or self.timeout, json={
+        body = {
             "messages": build_messages(row, fewshot, reminder),
             "temperature": 0, "max_tokens": self.max_tokens,
             # Qwen3.5 по умолчанию «думает» перед ответом; репетитору это не нужно
             "chat_template_kwargs": {"enable_thinking": False},
-        })
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+        }
+        if self.use_schema:
+            try:
+                return self._post({**body, "response_format": {
+                    "type": "json_schema", "json_schema": {"name": "tutor", "schema": ANSWER_SCHEMA}}},
+                    timeout or self.timeout)
+            except self.requests.HTTPError as exc:
+                # сервер не принял схему — больше не пробуем и работаем без неё (ответ всё равно разберём)
+                print(f"[tutor] схема не принята сервером ({exc}), работаю без неё", file=sys.stderr, flush=True)
+                self.use_schema = False
+        return self._post(body, timeout or self.timeout)
 
 
 BACKENDS = {"rule": RuleBackend, "hf": HFBackend, "llamacpp": LlamaCppBackend}
@@ -367,12 +468,18 @@ class Tutor:
         # 0: наша модель дообучена на формат без примеров; короткий промпт — больше токенов в секунду
         k = int(os.getenv("FEWSHOT_K", "0")) if fewshot_k is None else fewshot_k
         self.fewshot = load_fewshot(k=k)
+        self.retriever = Retriever() if os.getenv("RAG", "0") == "1" else None   # включается в Dockerfile (ENV RAG=1)
         self.retry_budget = float(os.getenv("RETRY_BUDGET_S", "12"))   # повтор, только если успеваем
         self.total_budget = float(os.getenv("TOTAL_BUDGET_S", "26"))
 
     def _call(self, row: dict, reminder=None, timeout=None) -> str:
         try:
-            return self.backend.generate(row, self.fewshot, reminder=reminder, timeout=timeout)
+            shots = list(self.fewshot)
+            if self.retriever is not None:
+                ex, _sim = self.retriever.find(row)
+                if ex is not None:
+                    shots.append(ex)
+            return self.backend.generate(row, shots, reminder=reminder, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 — таймаут/ошибка сервера: попробуем ещё раз или шаблон
             print(f"[tutor] id={row.get('id')} ошибка модели: {exc}", file=sys.stderr, flush=True)
             return ""

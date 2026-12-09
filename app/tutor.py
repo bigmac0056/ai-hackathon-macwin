@@ -192,7 +192,7 @@ GENERIC = {
                         "Проверь ответ другим способом или подстановкой"],
         "check_wrong": "На каком шаге твоё решение расходится с формулой?",
         "check_right": "Сработает ли твой способ, если изменить числа в условии?",
-        "reminder": "Ответь только JSON на русском языке.",
+        "reminder": "Ответь только JSON на русском языке, без английских слов.",
     },
     "kk": {
         "diag_wrong": "Жауабың дұрыс емес: шешудің бір қадамында қате кеткен.",
@@ -204,7 +204,7 @@ GENERIC = {
                         "Жауапты басқа тәсілмен немесе қойып тексер"],
         "check_wrong": "Сенің шешімің формуладан қай қадамда ауытқиды?",
         "check_right": "Шарттағы сандарды өзгертсе, сенің тәсілің жұмыс істей ме?",
-        "reminder": "Жауапты тек JSON түрінде, қазақ тілінде жаз.",
+        "reminder": "Жауапты тек JSON түрінде, қазақ тілінде, ағылшын сөздерінсіз жаз.",
     },
 }
 
@@ -216,6 +216,39 @@ def _lang(row: dict) -> str:
 def language_ok(ans: TutorAnswer, row: dict) -> bool:
     has_kk = any(ch in KAZAKH_LETTERS for ch in ans.text().lower())
     return has_kk == (_lang(row) == "kk")
+
+
+# Латиница допустима только как обозначения: функции, формулы, химия, код. Английские слова
+# вроде "determinant", "matrix", "value" — признак того, что модель «забыла» русское/казахское слово.
+_LATIN_OK = {
+    "log", "lg", "ln", "sin", "cos", "tg", "ctg", "tan", "cot", "arcsin", "arccos", "arctg", "lim",
+    "max", "min", "det", "const", "sqrt", "mod", "div", "exp", "nrt", "mgh", "ph", "poh",
+    "and", "or", "not", "xor", "true", "false", "count", "while", "for", "if", "else", "elif",
+    "print", "input", "range", "return", "def", "int", "str", "len", "break", "list", "sum",
+    "python", "push", "pop", "append",
+}
+_CHEM_RE = re.compile(r"^(?:[A-Z][a-z]?\d*)+$")       # NaOH, CaCO, KMnO, H2SO
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{4,}")
+
+
+# Иероглифы и каны (Qwen знает китайский и иногда вставляет китайское слово) — в ответе ru/kk недопустимы
+_CJK_RE = re.compile(r"[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff01-\uff60]+")
+
+
+def english_words(ans: TutorAnswer) -> list[str]:
+    """Чужие слова в ответе: английские (кроме формул и кода) и иероглифы."""
+    found = []
+    for w in _LATIN_WORD_RE.findall(ans.text()):
+        if w.lower() in _LATIN_OK or _CHEM_RE.match(w):
+            continue
+        found.append(w)
+    found += _CJK_RE.findall(ans.text())
+    return found
+
+
+def _strip_cjk(text: str) -> str:
+    text = re.sub(r"\s{2,}", " ", _CJK_RE.sub(" ", text))
+    return re.sub(r"\s+([,.;:!?])", r"\1", text).strip()
 
 
 def fallback_answer(row: dict) -> TutorAnswer:
@@ -230,6 +263,7 @@ def finalize(ans: TutorAnswer, row: dict) -> TutorAnswer:
     ans = remove_leaks(ans, row)
     g = GENERIC[_lang(row)]
     k = "right" if is_same_answer(row["student_answer"], row["correct_answer"]) else "wrong"
+    ans = TutorAnswer(_strip_cjk(ans.diagnosis), [_strip_cjk(h) for h in ans.hint_steps], _strip_cjk(ans.check_question))
     diagnosis = ans.diagnosis or g[f"diag_{k}"]
     hints = [h for h in ans.hint_steps if h][:4]
     for extra in g[f"hints_{k}"]:
@@ -349,17 +383,23 @@ class Tutor:
         raw = self._call(row)
         parsed = parse_answer(raw)
         good = parsed is not None and language_ok(parsed, row)
+        eng = english_words(parsed) if good else []
         elapsed = time.monotonic() - t0
-        if not good and elapsed < self.retry_budget:
-            # повтор с напоминанием о формате и языке
+        if (not good or eng) and elapsed < self.retry_budget:
+            # повтор с напоминанием о формате и языке (и «без английских слов»)
             reminder = GENERIC[_lang(row)]["reminder"]
             raw2 = self._call(row, reminder, timeout=max(3.0, self.total_budget - elapsed))
             parsed2 = parse_answer(raw2)
-            if parsed2 is not None and (language_ok(parsed2, row) or parsed is None):
+            if parsed2 is not None and language_ok(parsed2, row):
+                eng2 = english_words(parsed2)
+                # берём повтор, если старый ответ был плохим или в новом меньше английских слов
+                if not good or len(eng2) < len(eng):
+                    parsed, raw, good, eng = parsed2, raw2, True, eng2
+            elif parsed is None and parsed2 is not None:
                 parsed, raw = parsed2, raw2
-                good = language_ok(parsed2, row)
-            print(f"[tutor] id={row.get('id')} повтор: {'помог' if good else 'не помог'}",
+            print(f"[tutor] id={row.get('id')} повтор: {'ок' if good and not eng else 'не помог'}",
                   file=sys.stderr, flush=True)
+        # английские слова в остальном нормальном ответе — не повод для шаблона: оставляем ответ модели
         if not good:
             print(f"[tutor] id={row.get('id')} шаблон вместо ответа модели", file=sys.stderr, flush=True)
             parsed = fallback_answer(row)

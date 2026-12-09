@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ИИ-репетитор — демо</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --ink:#1d2433; --muted:#6b7385; --line:#e3e6ee; --acc:#2f5bea; --ok:#1a8a5a; --warn:#b4541a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 -apple-system,"Segoe UI",Roboto,Arial,sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:20px 24px 8px; max-width:1100px; margin:0 auto; }
+  h1 { margin:0; font-size:24px; }
+  header p { margin:4px 0 0; color:var(--muted); }
+  main { max-width:1100px; margin:0 auto; padding:12px 24px 40px; display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+  @media (max-width:860px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input, textarea, select { width:100%; font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); }
+  textarea { min-height:96px; resize:vertical; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  button { font:inherit; border:0; border-radius:8px; padding:10px 16px; cursor:pointer; }
+  .primary { background:var(--acc); color:#fff; font-weight:600; margin-top:14px; width:100%; }
+  .primary:disabled { opacity:.6; cursor:wait; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .chip { background:#eef1fb; color:var(--acc); padding:5px 10px; font-size:13px; border-radius:999px; }
+  .out h2 { font-size:15px; margin:14px 0 6px; color:var(--muted); font-weight:600; }
+  .out h2:first-child { margin-top:0; }
+  .diag { font-size:18px; }
+  ol { margin:0; padding-left:22px; }
+  ol li { margin:4px 0; }
+  .meta { margin-top:16px; font-size:13px; color:var(--muted); display:flex; gap:14px; flex-wrap:wrap; }
+  .badge { padding:2px 8px; border-radius:6px; background:#eaf6ef; color:var(--ok); }
+  .badge.warn { background:#fbefe7; color:var(--warn); }
+  .empty { color:var(--muted); }
+  details { margin-top:12px; font-size:13px; color:var(--muted); }
+  pre { white-space:pre-wrap; word-break:break-word; background:#f3f4f8; padding:10px; border-radius:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ИИ-репетитор · AI Tutor</h1>
+  <p>Показывает путь к решению и не называет верный ответ. Модель Qwen3.5-0.8B, дообученная нами, работает локально на CPU.</p>
+</header>
+<main>
+  <section class="card">
+    <label>Готовые примеры</label>
+    <div class="chips" id="chips"></div>
+    <div class="row">
+      <div><label for="subject">Предмет</label>
+        <select id="subject"><option value="math">математика</option><option value="physics">физика</option><option value="chemistry">химия</option><option value="informatics">информатика</option></select></div>
+      <div><label for="language">Язык ответа</label>
+        <select id="language"><option value="ru">русский</option><option value="kk">қазақша</option></select></div>
+    </div>
+    <label for="task">Задача</label>
+    <textarea id="task" placeholder="Например: Найдите f′(2), если f(x) = (5x − 1)^2."></textarea>
+    <div class="row">
+      <div><label for="correct">Верный ответ (репетитор его не назовёт)</label><input id="correct"></div>
+      <div><label for="student">Ответ ученика</label><input id="student"></div>
+    </div>
+    <button class="primary" id="go">Спросить репетитора</button>
+  </section>
+  <section class="card out" id="out"><p class="empty">Выберите пример или введите свою задачу и нажмите «Спросить репетитора».</p></section>
+</main>
+<script>
+const EXAMPLES = [{"subject": "math", "language": "ru", "task": "Найдите f′(2), если f(x) = (5x − 1)^2.", "correct_answer": "90", "student_answer": "18", "topic": "производная сложной функции"}, {"subject": "math", "language": "kk", "task": "Бір сынақтағы сәттілік ықтималдығы 1/2. 6 тәуелсіз сынақта дәл 3 рет сәттілік болу ықтималдығын табыңыз. Жауабын мыңдыққа дейін дөңгелектеңіз.", "correct_answer": "0,312", "student_answer": "0,016", "topic": "схема Бернулли"}, {"subject": "physics", "language": "ru", "task": "Температура нагревателя идеальной тепловой машины 800 °C, холодильника — 70 °C. Найдите КПД машины. Ответ в процентах, округлите до десятых.", "correct_answer": "68", "student_answer": "91,2", "topic": "КПД цикла Карно"}, {"subject": "physics", "language": "kk", "task": "Зат фокус аралығы 15 см жинағыш линзадан 58 см қашықтықта тұр. Кескін линзадан қандай қашықтықта пайда болады? Жауабын см-мен, ондыққа дейін дөңгелектеңіз.", "correct_answer": "20,2", "student_answer": "11,9", "topic": "формула тонкой линзы"}, {"subject": "chemistry", "language": "ru", "task": "Сколько молекул (формульных единиц) содержится в 250 г воды (H₂O)? Ответ запишите в виде числа ·10²³, округлите множитель до сотых (N_A = 6,02·10²³ моль⁻¹).", "correct_answer": "83,61", "student_answer": "0,43", "topic": "количество вещества и число частиц"}, {"subject": "chemistry", "language": "kk", "task": "CH₄ + 2O₂ → CO₂ + 2H₂O реакциясы үшін 4 г CH₄ және 64 г O₂ алынды. Көмірқышқыл газының (CO₂) қандай массасы түзіледі? Жауабын граммен, ондыққа дейін дөңгелектеңіз.", "correct_answer": "11", "student_answer": "44", "topic": "расчёт по недостатку"}, {"subject": "informatics", "language": "ru", "task": "Алфавит содержит 50 символов, каждый символ кодируется одинаковым минимально возможным числом бит. Каков информационный объём сообщения из 1024 символов в байтах (округлите вверх до целого)?", "correct_answer": "768", "student_answer": "640", "topic": "информационный объём сообщения"}, {"subject": "informatics", "language": "kk", "task": "C → (A ∧ B) өрнегінің ақиқат кестесіндегі неше жол «ақиқат» мәнін береді (айнымалылар саны үшеу)?", "correct_answer": "5", "student_answer": "1", "topic": "таблица истинности с импликацией"}];
+const SUBJ = {math:"матем.", physics:"физика", chemistry:"химия", informatics:"информ."};
+const $ = id => document.getElementById(id);
+const chips = $("chips");
+EXAMPLES.forEach((e, i) => {
+  const b = document.createElement("button");
+  b.className = "chip"; b.type = "button";
+  b.textContent = `${SUBJ[e.subject]} · ${e.language === "kk" ? "kk" : "ru"} · ${e.topic}`;
+  b.onclick = () => { $("subject").value = e.subject; $("language").value = e.language; $("task").value = e.task;
+                      $("correct").value = e.correct_answer; $("student").value = e.student_answer; };
+  chips.appendChild(b);
+});
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+$("go").onclick = async () => {
+  const body = { subject:$("subject").value, language:$("language").value, task:$("task").value.trim(),
+                 correct_answer:$("correct").value.trim(), student_answer:$("student").value.trim() };
+  if (!body.task || !body.correct_answer || !body.student_answer) { $("out").innerHTML = '<p class="empty">Заполните задачу, верный ответ и ответ ученика.</p>'; return; }
+  const btn = $("go"); btn.disabled = true; btn.textContent = "Репетитор думает…";
+  $("out").innerHTML = '<p class="empty">Модель генерирует ответ на CPU…</p>';
+  const t0 = performance.now();
+  try {
+    const r = await fetch("/tutor", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    const d = await r.json();
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    const text = [d.diagnosis, ...(d.hint_steps || []), d.check_question].join(" ");
+    const leak = body.correct_answer && text.includes(body.correct_answer);
+    $("out").innerHTML = `
+      <h2>Диагноз</h2><div class="diag">${esc(d.diagnosis || "—")}</div>
+      <h2>Шаги к решению</h2><ol>${(d.hint_steps || []).map(h => `<li>${esc(h)}</li>`).join("")}</ol>
+      <h2>Проверь себя</h2><div>${esc(d.check_question || "—")}</div>
+      <div class="meta"><span>⏱ ${sec} с</span>
+        <span class="badge ${leak ? "warn" : ""}">${leak ? "верный ответ встречается в тексте" : "верный ответ не назван"}</span></div>
+      <details><summary>JSON-ответ сервиса</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details>`;
+  } catch (e) {
+    $("out").innerHTML = `<p class="empty">Сервис не ответил: ${esc(e)}</p>`;
+  } finally { btn.disabled = false; btn.textContent = "Спросить репетитора"; }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# Концы строк. Сервис работает в Linux-контейнере: скрипты, код и промпт должны приходить с LF,
+# даже если репозиторий склонирован на Windows (там Git по умолчанию ставит core.autocrlf=true,
+# и entrypoint.sh с CRLF падает с ошибкой «/usr/bin/env: 'bash\r'»).
+*.sh        text eol=lf
+*.py        text eol=lf
+*.txt       text eol=lf
+*.md        text eol=lf
+*.json      text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.ipynb     text eol=lf
+Dockerfile  text eol=lf
+Makefile    text eol=lf
+prompts/**  text eol=lf
+# Данные храним байт в байт: внутри полей есть переводы строк, CSV читает модуль csv
+*.csv       -text
+# Двоичные файлы
+*.gguf      binary
+*.pdf       binary
+*.docx      binary
+*.png       binary
+*.woff2     binary

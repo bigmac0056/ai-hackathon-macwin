@@ -16,7 +16,8 @@ COPY data/synthetic.csv data/synthetic.csv
 COPY data/knowledge_base.csv data/knowledge_base.csv
 COPY models/ models/
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# убираем CR на случай клона на Windows с CRLF (иначе «/usr/bin/env: 'bash\r'»)
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
 # LLAMA_ARG_CACHE_RAM=0: llama-server по умолчанию копит кэш промптов в ОЗУ до 8 ГБ —
 # при лимите 8 ГБ его убивает OOM примерно на 120-м запросе, и дальше идут только шаблоны.

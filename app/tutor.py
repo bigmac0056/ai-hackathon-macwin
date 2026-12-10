@@ -122,10 +122,21 @@ def _cos(a: dict, b: dict) -> float:
     return num / den if den else 0.0
 
 
+# «Математические метки» задачи: функции и знаки, по которым темы с одинаковой фразой различаются
+# (sin(3x) и (2x − 1)/(x + 3), 2x + 6 = 0 и 3^(x − 1) = 27). Образец берём, только если метки совпадают.
+_MARK_RE = re.compile(r"sin|cos|tg|ctg|log|ln|lim|√|∫|\^|[²³]|\||/|!|%|∞|π|<<|>>|\*\*|≤|≥|<|>|C\(|A\(")
+
+
+def _marks(text: str) -> set:
+    return {"^" if m in "²³^" else m for m in _MARK_RE.findall(text.replace("//", "÷÷"))}
+
+
 class Retriever:
     def __init__(self, paths=None, threshold: float | None = None):
         import math
         self.threshold = float(os.getenv("RAG_THRESHOLD", "0.6")) if threshold is None else threshold
+        # проверка «математических меток»; в сервисе включена (Dockerfile), при обучении v4 её не было
+        self.use_marks = os.getenv("RAG_MARKS", "0") == "1"
         # вопрос задачи тоже должен быть похож: иначе «площадь треугольника» и «третья сторона»
         # с одинаковым условием считались бы одной темой
         self.q_threshold = float(os.getenv("RAG_Q_THRESHOLD", "0.5"))
@@ -174,9 +185,12 @@ class Retriever:
         cands.sort(reverse=True)
         best_s = cands[0][0] if cands else 0.0
         qg = _grams(_question(row.get("task", "")))
+        qm = _marks(row.get("task", ""))
         for sim, i in cands[:20]:
             if sim < self.threshold:
                 break
+            if self.use_marks and _marks(self.rows[i]["task"]) != qm:
+                continue
             if _cos(qg, _grams(_question(self.rows[i]["task"]))) >= self.q_threshold:
                 return {**self.rows[i], "_rag": True}, sim
         return None, best_s

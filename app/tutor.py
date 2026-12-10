@@ -129,7 +129,9 @@ class Retriever:
         # вопрос задачи тоже должен быть похож: иначе «площадь треугольника» и «третья сторона»
         # с одинаковым условием считались бы одной темой
         self.q_threshold = float(os.getenv("RAG_Q_THRESHOLD", "0.5"))
-        paths = paths or [ROOT / "data" / "train.csv", ROOT / "data" / "synthetic.csv"]
+        # knowledge_base.csv — только база поиска (в обучении не участвует): ещё 52 темы программы
+        paths = paths or [ROOT / "data" / "train.csv", ROOT / "data" / "synthetic.csv",
+                          ROOT / "data" / "knowledge_base.csv"]
         self.rows = []
         for path in paths:
             if Path(path).exists():

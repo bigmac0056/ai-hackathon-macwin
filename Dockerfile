@@ -13,15 +13,19 @@ COPY prompts/ prompts/
 COPY data/train.csv data/train.csv
 # наши синтетические примеры: по ним сервис тоже ищет похожую задачу (RAG)
 COPY data/synthetic.csv data/synthetic.csv
+COPY data/knowledge_base.csv data/knowledge_base.csv
 COPY models/ models/
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# LLAMA_ARG_CACHE_RAM=0: llama-server по умолчанию копит кэш промптов в ОЗУ до 8 ГБ —
+# при лимите 8 ГБ его убивает OOM примерно на 120-м запросе, и дальше идут только шаблоны.
 ENV TUTOR_BACKEND=llamacpp \
     MODEL_PATH=/srv/tutor/models/model.gguf \
     LLAMA_URL=http://127.0.0.1:8081 \
     LLAMA_THREADS=4 \
-    RAG=1
+    RAG=1 \
+    LLAMA_ARG_CACHE_RAM=0
 
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]

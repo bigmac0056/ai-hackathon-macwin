@@ -103,10 +103,32 @@ def _grams(text: str, n: int = 4) -> dict:
     return out
 
 
+_ASK_RE = re.compile(r"найд|найти|вычисл|определ|сколько|чему|как(ой|ая|ое|им|ую|ов)|во сколько|переведи|решите|запиш|"
+                     r"табыңыз|табу|есепте|анықта|неше|қандай|неге|қанша|аударыңыз|шешіңіз|жазыңыз", re.I)
+_SKIP_RE = re.compile(r"^\s*(ответ|жауаб|жауап|если ответ|округл|считайте|деп есепте)", re.I)
+
+
+def _question(text: str) -> str:
+    """Предложения с самим вопросом задачи (без условия и без правил округления)."""
+    parts = [p for p in re.split(r"(?<=[.?!])\s+|\n+", text) if p.strip()]
+    ask = [p for p in parts if _ASK_RE.search(p) and not _SKIP_RE.match(p)]
+    return " ".join(ask) if ask else text
+
+
+def _cos(a: dict, b: dict) -> float:
+    import math
+    num = sum(x * b.get(k, 0) for k, x in a.items())
+    den = math.sqrt(sum(x * x for x in a.values())) * math.sqrt(sum(x * x for x in b.values()))
+    return num / den if den else 0.0
+
+
 class Retriever:
     def __init__(self, paths=None, threshold: float | None = None):
         import math
         self.threshold = float(os.getenv("RAG_THRESHOLD", "0.6")) if threshold is None else threshold
+        # вопрос задачи тоже должен быть похож: иначе «площадь треугольника» и «третья сторона»
+        # с одинаковым условием считались бы одной темой
+        self.q_threshold = float(os.getenv("RAG_Q_THRESHOLD", "0.5"))
         paths = paths or [ROOT / "data" / "train.csv", ROOT / "data" / "synthetic.csv"]
         self.rows = []
         for path in paths:
@@ -139,19 +161,23 @@ class Retriever:
         for k, x in q.items():
             for i, w in self.post.get(k, ()):
                 score[i] = score.get(i, 0.0) + x * w
-        best, best_s = None, 0.0
+        cands = []
         for i, sc in score.items():
             r = self.rows[i]
             if r["language"] != row.get("language") or self.ok[i] != correct:
                 continue
             if r["task"] == row.get("task") and r.get("id") == row.get("id"):
                 continue   # при обучении не показываем модели ту же самую запись
-            sim = sc / (qn * self.norms[i])
-            if sim > best_s:
-                best, best_s = r, sim
-        if best is None or best_s < self.threshold:
-            return None, best_s
-        return {**best, "_rag": True}, best_s
+            cands.append((sc / (qn * self.norms[i]), i))
+        cands.sort(reverse=True)
+        best_s = cands[0][0] if cands else 0.0
+        qg = _grams(_question(row.get("task", "")))
+        for sim, i in cands[:20]:
+            if sim < self.threshold:
+                break
+            if _cos(qg, _grams(_question(self.rows[i]["task"]))) >= self.q_threshold:
+                return {**self.rows[i], "_rag": True}, sim
+        return None, best_s
 
 
 def build_messages(row: dict, fewshot: list[dict], reminder: str | None = None) -> list[dict]:

@@ -23,6 +23,8 @@ RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 # при лимите 8 ГБ его убивает OOM примерно на 120-м запросе, и дальше идут только шаблоны.
 # RAG_THRESHOLD=0.55 и RAG_MARKS=1: образец берём при сходстве от 0,55, но только если совпадают
 # «математические метки» (sin, log, /, степень…) — меньше образцов чужой темы (проверка: убирали тему из базы).
+# ANALYZE=1 (v2): строка «Анализ ответа ученика» в промпте — каким действием с числами условия получен
+# неверный ответ (app/analyze.py). Модель v5 обучена на неё опираться.
 ENV TUTOR_BACKEND=llamacpp \
     MODEL_PATH=/srv/tutor/models/model.gguf \
     LLAMA_URL=http://127.0.0.1:8081 \
@@ -30,6 +32,7 @@ ENV TUTOR_BACKEND=llamacpp \
     RAG=1 \
     RAG_THRESHOLD=0.55 \
     RAG_MARKS=1 \
+    ANALYZE=1 \
     LLAMA_ARG_CACHE_RAM=0
 
 EXPOSE 8000

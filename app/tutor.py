@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.analyze import analyze
 from app.leak import is_same_answer, leaks_answer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,12 +65,21 @@ def load_fewshot(path: Path | None = None, k: int = 2) -> list[dict]:
     return picked
 
 
-def user_message(row: dict) -> str:
-    return (
+# ANALYZE=1: в промпт добавляется строка «Анализ ответа ученика» (app/analyze.py)
+USE_ANALYZE = os.getenv("ANALYZE", "0") == "1"
+
+
+def user_message(row: dict, use_analyze: bool | None = None) -> str:
+    text = (
         f"Язык: {row['language']}\nПредмет: {row['subject']}\n"
         f"Задача: {row['task']}\nВерный ответ: {row['correct_answer']}\n"
         f"Ответ ученика: {row['student_answer']}"
     )
+    if USE_ANALYZE if use_analyze is None else use_analyze:
+        note = analyze(row)
+        if note:
+            text += f"\nАнализ ответа ученика: {note}"
+    return text
 
 
 def split_hints(text: str) -> list[str]:
@@ -127,8 +137,16 @@ def _cos(a: dict, b: dict) -> float:
 _MARK_RE = re.compile(r"sin|cos|tg|ctg|log|ln|lim|√|∫|\^|[²³]|\||/|!|%|∞|π|<<|>>|\*\*|≤|≥|<|>|C\(|A\(")
 
 
+_FUNC_RE = re.compile(r"\b([A-Za-z_]{2,})\s*\(")   # функции в коде и формулах: max(, len(, set(
+
+
 def _marks(text: str) -> set:
-    return {"^" if m in "²³^" else m for m in _MARK_RE.findall(text.replace("//", "÷÷"))}
+    t = text.replace("//", "÷")
+    marks = {"^" if m in "²³^" else m for m in _MARK_RE.findall(t)}
+    if "÷" in t:
+        marks.add("÷")   # целочисленное деление — другая операция, чем «/» и «%»
+    marks |= {f"{f.lower()}()" for f in _FUNC_RE.findall(text) if f.lower() != "print"}
+    return marks
 
 
 class Retriever:
@@ -139,7 +157,7 @@ class Retriever:
         self.use_marks = os.getenv("RAG_MARKS", "0") == "1"
         # вопрос задачи тоже должен быть похож: иначе «площадь треугольника» и «третья сторона»
         # с одинаковым условием считались бы одной темой
-        self.q_threshold = float(os.getenv("RAG_Q_THRESHOLD", "0.5"))
+        self.q_threshold = float(os.getenv("RAG_Q_THRESHOLD", "0.6"))   # 0.6: на новых темах чужой образец реже (20 → 12 из 240)
         # knowledge_base.csv — только база поиска (в обучении не участвует): ещё 52 темы программы
         paths = paths or [ROOT / "data" / "train.csv", ROOT / "data" / "synthetic.csv",
                           ROOT / "data" / "knowledge_base.csv"]
@@ -372,6 +390,18 @@ def _strip_cjk(text: str) -> str:
     return re.sub(r"\s+([,.;:!?])", r"\1", text).strip()
 
 
+_REPEAT_RE = re.compile(r"(.{2,30}?)\1{3,}")
+
+
+def looped(text: str) -> bool:
+    """Модель зациклилась: «2·2·2·2…» или одна и та же фраза из трёх слов три раза и больше."""
+    if _REPEAT_RE.search(text):
+        return True
+    words = re.findall(r"\w+", text.lower())
+    grams = [" ".join(words[i:i + 3]) for i in range(len(words) - 2)]
+    return any(grams.count(g) >= 3 for g in set(grams))
+
+
 def fallback_answer(row: dict) -> TutorAnswer:
     g = GENERIC[_lang(row)]
     right = is_same_answer(row["student_answer"], row["correct_answer"])
@@ -385,14 +415,14 @@ def finalize(ans: TutorAnswer, row: dict) -> TutorAnswer:
     g = GENERIC[_lang(row)]
     k = "right" if is_same_answer(row["student_answer"], row["correct_answer"]) else "wrong"
     ans = TutorAnswer(_strip_cjk(ans.diagnosis), [_strip_cjk(h) for h in ans.hint_steps], _strip_cjk(ans.check_question))
-    diagnosis = ans.diagnosis or g[f"diag_{k}"]
-    hints = [h for h in ans.hint_steps if h][:4]
+    diagnosis = ans.diagnosis if ans.diagnosis and not looped(ans.diagnosis) else g[f"diag_{k}"]
+    hints = [h for h in ans.hint_steps if h and not looped(h)][:4]
     for extra in g[f"hints_{k}"]:
         if len(hints) >= 2:
             break
         if extra not in hints:
             hints.append(extra)
-    check = ans.check_question or g[f"check_{k}"]
+    check = ans.check_question if ans.check_question and not looped(ans.check_question) else g[f"check_{k}"]
     return TutorAnswer(diagnosis, hints, check)
 
 
@@ -459,9 +489,12 @@ class HFBackend:
 ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
-        "diagnosis": {"type": "string"},
-        "hint_steps": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4},
-        "check_question": {"type": "string"},
+        # ограничение длины: эталонные ответы короче (диагноз до ~200 с привязкой к числу ученика, подсказка 143, вопрос 137), а модель иногда
+        # зацикливается («2·2·2·2…») — грамматика обрывает такой повтор вместо 256 токенов мусора
+        "diagnosis": {"type": "string", "maxLength": 240},
+        "hint_steps": {"type": "array", "items": {"type": "string", "maxLength": 160},
+                       "minItems": 2, "maxItems": 4},
+        "check_question": {"type": "string", "maxLength": 180},
     },
     "required": ["diagnosis", "hint_steps", "check_question"],
     "additionalProperties": False,

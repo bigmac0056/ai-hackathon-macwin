@@ -18,11 +18,20 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+# «24 см³», «115°», «0,1 Вб», «10 Н·с», «2 моль»: число в начале, дальше только единица измерения.
+# Раньше распознавались лишь км/ч, м/с, Н, кг, м, с, % — и ответ «24 см³» в тексте «2·3·4 = 24»
+# не считался утечкой.
+_UNIT_TAIL_RE = re.compile(r"^(-?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)\s*[^\d\s=<>±/.,][^\d=<>±]*$")
+
+
 def _as_number(text: str) -> Fraction | None:
     t = normalize(text).replace(" ", "")
     for unit in ("км/ч", "м/с", "н", "кг", "м", "с", "%"):
         if t.endswith(unit):
             t = t[: -len(unit)]
+    m = _UNIT_TAIL_RE.match(normalize(text))
+    if m:
+        t = m.group(1)
     try:
         if "/" in t:
             num, den = t.split("/", 1)

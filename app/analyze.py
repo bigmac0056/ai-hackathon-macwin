@@ -44,7 +44,8 @@ def _task_numbers(task: str, limit: int = 6) -> list[float]:
 
 
 def _close(a: float, b: float) -> bool:
-    return abs(a - b) <= max(1e-9, 0.005 * max(abs(a), abs(b)), 0.006)
+    # только относительный допуск 0,5 %: абсолютный (0,006) давал ложные «в 100 раз меньше» на малых числах
+    return abs(a - b) <= max(1e-9, 0.005 * max(abs(a), abs(b)))
 
 
 def fmt(x: float, paren: bool = True) -> str:
@@ -70,6 +71,10 @@ def _expressions(nums: list[float]):
         yield f"{fmt(a)} · {fmt(b)}", a * b, True
         yield f"{fmt(a)} / {fmt(b)}", a / b, True
         yield f"({fmt(a)} + {fmt(b)}) · 2", (a + b) * 2, False
+    if len(nums) <= 4:   # сумма трёх чисел условия (сложил измерения вместо умножения)
+        for a, b, c in permutations(nums, 3):
+            if a < b < c:
+                yield f"{fmt(a)} + {fmt(b)} + {fmt(c)}", a + b + c, False
     for a in nums:
         if a != 2:   # 2 · 2 и 2 / 2 — случайные совпадения
             yield from ((f"{fmt(a)} · 2", a * 2, True), (f"{fmt(a)} / 2", a / 2, True),
@@ -90,12 +95,15 @@ def relation(student: float, correct: float) -> str | None:
     if _close(student, -correct):
         return "отличается от верного только знаком"
     r = student / correct
+    if _close(student * correct, 1) and not _close(abs(student), 1):
+        return "— обратная величина к верному (например, частота вместо периода)"
     for k in _RATIOS:
         if _close(r, k):
             return f"в {k} раз больше верного" if k not in (2, 3, 4) else f"в {k} раза больше верного"
         if _close(r, 1 / k):
             return f"в {k} раз меньше верного" if k not in (2, 3, 4) else f"в {k} раза меньше верного"
-    if _close(r, 1000 / 1024) or _close(r, 1024 / 1000):
+    if float(student).is_integer() and float(correct).is_integer() and \
+            (_close(r, 1000 / 1024) or _close(r, 1024 / 1000)):
         return "похоже, взято 1000 вместо 1024 (или наоборот)"
     if _close(abs(student), abs(correct)) is False and float(student).is_integer() and float(correct).is_integer() \
             and abs(student - correct) <= 2:

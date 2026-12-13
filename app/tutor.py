@@ -332,6 +332,9 @@ GENERIC = {
         "check_wrong": "На каком шаге твоё решение расходится с формулой?",
         "check_right": "Сработает ли твой способ, если изменить числа в условии?",
         "reminder": "Ответь только JSON на русском языке, без английских слов.",
+        "verdict_right": "Ответ ученика ВЕРНЫЙ: начни диагноз со слова «Верно» и объясни, почему решение правильное.",
+        "verdict_wrong": "Ответ ученика НЕВЕРНЫЙ: назови его ошибку, не пиши «Верно».",
+        "prefix_right": "Верно.",
     },
     "kk": {
         "diag_wrong": "Жауабың дұрыс емес: шешудің бір қадамында қате кеткен.",
@@ -344,6 +347,9 @@ GENERIC = {
         "check_wrong": "Сенің шешімің формуладан қай қадамда ауытқиды?",
         "check_right": "Шарттағы сандарды өзгертсе, сенің тәсілің жұмыс істей ме?",
         "reminder": "Жауапты тек JSON түрінде, қазақ тілінде, ағылшын сөздерінсіз жаз.",
+        "verdict_right": "Оқушының жауабы ДҰРЫС: диагнозды «Дұрыс» сөзінен бастап, шешімнің неге дұрыс екенін түсіндір.",
+        "verdict_wrong": "Оқушының жауабы ДҰРЫС ЕМЕС: оның қатесін ата, «Дұрыс» деп жазба.",
+        "prefix_right": "Дұрыс.",
     },
 }
 
@@ -400,6 +406,15 @@ def looped(text: str) -> bool:
     words = re.findall(r"\w+", text.lower())
     grams = [" ".join(words[i:i + 3]) for i in range(len(words) - 2)]
     return any(grams.count(g) >= 3 for g in set(grams))
+
+
+_RIGHT_RE = re.compile(r"^\W*(верно|правильно|ответ верный|дұрыс|жауабың дұрыс)(?!\s*емес)", re.I)
+
+
+def verdict_ok(ans: TutorAnswer, row: dict) -> bool:
+    """Диагноз согласен с тем, верен ли ответ ученика: «Верно…» / «Дұрыс…» — только для верного ответа."""
+    says_right = bool(_RIGHT_RE.match(ans.diagnosis or ""))
+    return says_right == is_same_answer(row["student_answer"], row["correct_answer"])
 
 
 def fallback_answer(row: dict) -> TutorAnswer:
@@ -587,6 +602,21 @@ class Tutor:
                 parsed, raw = parsed2, raw2
             print(f"[tutor] id={row.get('id')} повтор: {'ок' if good and not eng else 'не помог'}",
                   file=sys.stderr, flush=True)
+        # вердикт: модель иногда пишет «ты ошибся» на верный ответ (у жюри: «верный ответ подтверждён 2 из 4»)
+        if good and not verdict_ok(parsed, row) and time.monotonic() - t0 < self.retry_budget:
+            right = is_same_answer(row["student_answer"], row["correct_answer"])
+            note = GENERIC[_lang(row)]["verdict_right" if right else "verdict_wrong"]
+            raw2 = self._call(row, note, timeout=max(3.0, self.total_budget - (time.monotonic() - t0)))
+            parsed2 = parse_answer(raw2)
+            fixed = parsed2 is not None and language_ok(parsed2, row) and verdict_ok(parsed2, row)
+            if fixed:
+                parsed, raw = parsed2, raw2
+            print(f"[tutor] id={row.get('id')} вердикт исправлен: {'да' if fixed else 'нет'}",
+                  file=sys.stderr, flush=True)
+        if good and not verdict_ok(parsed, row) and is_same_answer(row["student_answer"], row["correct_answer"]):
+            # повтор не помог: верный ответ всё равно подтверждаем, а «разбор ошибки» модели не показываем
+            g = GENERIC[_lang(row)]
+            parsed = TutorAnswer(g["prefix_right"], list(g["hints_right"]), g["check_right"])
         # английские слова в остальном нормальном ответе — не повод для шаблона: оставляем ответ модели
         if not good:
             print(f"[tutor] id={row.get('id')} шаблон вместо ответа модели", file=sys.stderr, flush=True)

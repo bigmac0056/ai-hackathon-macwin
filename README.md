@@ -1,269 +1,109 @@
-# ИИ-репетитор на Qwen3.5-0.8B — решение команды
+# MacWin · Bilingual AI Tutor
 
-Репетитор получает задачу, верный ответ и ответ ученика и возвращает JSON `{diagnosis, hint_steps, check_question}` на языке записи (ru/kk): **где ошибка и как дойти до решения, не называя ответ**. Работает офлайн на 4 ядрах CPU и 8 ГБ памяти.
+**A local tutor that explains mistakes in Russian and Kazakh.** MacWin runs a fine-tuned Qwen3.5-0.8B on a CPU. Given a problem, a student's answer and a reference answer, it returns a diagnosis, two to four hints and a question to check understanding.
 
-| | |
+[**Try the interactive demo**](https://bigmac0056.github.io/ai-hackathon-macwin/) · [**Compare v4 and v5**](https://bigmac0056.github.io/ai-hackathon-macwin/#benchmarks/v13) · [Download v5](https://github.com/bigmac0056/ai-hackathon-macwin/releases/tag/v5.0) · [Training notebook](kaggle/train_tutor.ipynb)
+
+[![MacWin playground showing a real Russian physics problem and the v5 diagnosis](docs/playground.png)](https://bigmac0056.github.io/ai-hackathon-macwin/)
+
+The public demo replays **160 real problems and 320 recorded responses**. [Run locally](#run-locally) to edit a problem and generate new feedback. After installation, inference needs no internet connection or API key.
+
+## A mistake the model can explain
+
+A physics student needs to find mass from a weight of 490 N and gravitational acceleration of 9.8 m/s². The student enters **4,802 kg**.
+
+| Version | Diagnosis, translated from Russian |
 | --- | --- |
-| Kaggle-ноутбук | [kaggle.com/code/jius42/ai-tutor-train](https://www.kaggle.com/code/jius42/ai-tutor-train) (копия — [`kaggle/train_tutor.ipynb`](kaggle/train_tutor.ipynb)) |
-| Модель | [релиз с `model.gguf`](https://github.com/bigmac0056/ai-hackathon-macwin/releases/latest) — `model-q4_0.gguf` из Output ноутбука |
-| Отчёт бенча | [`BENCH_REPORT.md`](BENCH_REPORT.md) — полный прогон `data/check.csv` |
-| ИИ-инструменты | [`AI_TOOLS.md`](AI_TOOLS.md) |
+| v4 | “You divided weight by gravitational acceleration…” |
+| **v5** | “Your answer 4802 kg is 490 × 9.8. You multiplied weight by gravitational acceleration, but mass is weight divided by gravitational acceleration.” |
 
-## Как это работает
+The arithmetic analyzer proposes a calculation that could explain the student's number. The model then turns that calculation into feedback. [Inspect the original answers](https://bigmac0056.github.io/ai-hackathon-macwin/#benchmarks/v13) or [see a failure on impulse](https://bigmac0056.github.io/ai-hackathon-macwin/#benchmarks/u11), where v5 recognizes the calculation but gives an incorrect formula.
 
-```
-задача + ответ ученика
-   │
-   ├─► поиск похожей разобранной задачи (RAG) по 6304 примерам (289 тем): train.csv + synthetic.csv + knowledge_base.csv
-   │      └─ нашли (тот же язык, та же «верно/неверно», похожи условие и вопрос) → образец разбора идёт в промпт
-   │
-   ├─► Qwen3.5-0.8B, дообученная LoRA, GGUF Q4_0 в llama-server (JSON-схема ответа)
-   │
-   └─► страховка: разбор JSON, язык, утечки ответа, 2–4 подсказки, лимит времени → ответ по ТЗ
-```
+## Results
 
-Главная идея: **маленькая модель плохо знает предмет, но хорошо повторяет образец**. Поэтому мы (1) учим её работать с образцом разбора похожей задачи и (2) даём ей большую базу таких образцов по темам школьной программы, ЕНТ и первого курса.
+We ran both releases on the same **Apple M3, four CPU threads**, with the same retrieval and inference code. On this run, v5 reduced mean response time by **20.4%** and increased decoding throughput by **30.7%**.
 
-## Дообучение (Kaggle, GPU T4)
+| Measure | v4 · hackathon | v5 · current |
+| --- | ---: | ---: |
+| GGUF size | 478.22 MiB | **416.36 MiB** |
+| Mean latency · all 160 | 2.946 s | **2.344 s** |
+| p95 latency | 4.405 s | **3.507 s** |
+| Decoding throughput | 63.31 tok/s | **82.72 tok/s** |
+| Problems requiring a retry | 8 | **3** |
+| Valid final response structure | 160/160 | 160/160 |
+| Answer disclosures flagged by the project filter | 0 | 0 |
 
-- **LoRA** на всех линейных слоях: r = 16, alpha = 32, dropout 0,05; 2 эпохи, lr 2e-4, эффективный батч 16 (2 × 8), fp16, `MAX_LEN` 1024, seed 42.
-- **Формат обучения совпадает с сервисом:** тот же `prompts/system.txt`, тот же `user_message()` из `app/tutor.py`, чат-шаблон Qwen с `enable_thinking=False`, как его собирает llama-server. Потери считаются только на ответе репетитора.
-- **Обучение в формате RAG:** в 60 % примеров к задаче добавлен образец разбора похожей задачи (его находит тот же `Retriever`, что и в сервисе; сама задача исключена), в 40 % — без образца, чтобы модель отвечала и тогда, когда похожего примера нет.
-- **Чистка:** выброшены эталоны, где назван верный ответ (`app/leak.py`), и эталоны с числом подсказок вне 2–4.
-- **GGUF для CPU:** слитые веса → `convert_hf_to_gguf.py` из llama.cpp той же версии, что в базовом образе (`b13075`), флаг `--no-mtp`. Ноутбук сохраняет `model.gguf` (q8_0), `model-q4_k_m.gguf` и `model-q4_0.gguf`; сдаём **Q4_0**: при поочерёдном замере на одних и тех же задачах он на 24 % быстрее Q4_K_M (70 против 56 токенов/с, чтение промпта 0,5 с против 0,74 с), ответы совпали в 23 из 24, близость к эталону на `check.csv` 99,7 / 99,8 против 99,9 / 99,9. llama.cpp переупаковывает веса Q4_0 под векторные инструкции процессора (и на x86, и на ARM).
+These checks measure runtime and output structure. A well-formed response can still teach an incorrect rule. Neither model has a verified teaching-accuracy score on this comparison.
 
-## Данные
+[Full results and limitations](docs/RESULTS.md) · [Raw generations, timings and hashes](bench/results/v4-v5.json) · [Historical hackathon report](BENCH_REPORT.md)
 
-| Файл | Что это | Записей | Где используется |
-| --- | --- | --- | --- |
-| `data/train.csv` | данные организаторов, 45 тем | 2000 | обучение + поиск |
-| `data/synthetic.csv` | наши примеры, ещё 81 тема | 1296 | обучение + поиск |
-| `data/knowledge_base.csv` | наши примеры, ещё 159 тем + 4 отложенные; у 24 частых тем есть вторая формулировка условия | 3008 | **только поиск** (в обучении нет) |
-| `data/holdout_new_topics.csv` | 4 темы, которых нет в обучении | 64 | проверка на незнакомых темах |
+## How the project evolved
 
-- Темы — типовые задачи школьной программы, ЕНТ и первого курса из тех же источников, что у организаторов (OpenStax, MATH, формат ЕНТ); у каждой темы — типичная ошибка ученика.
-- **Задачи строятся по шаблонам, верные ответы и ошибочные ответы учеников вычисляет программа** (`data/gen_synthetic.py`, `data/gen_knowledge_base.py`). Эталонные диагноз, подсказки и проверочный вопрос написаны для каждой темы на русском и казахском.
-- Тексты шаблонов составлены с помощью ИИ-ассистента Claude (Anthropic) — это разрешено ТЗ. Каждая запись проверена скриптом: нет утечки ответа, 2–4 подсказки, в казахских записях казахский текст. **Казахские тексты вычитал учитель казахского языка Байсақ Нұржан**, его правки внесены в генераторы.
-- Это общие разборы тем, а не ответы под конкретные задачи: условия и числа генерируются случайно, закрытый набор жюри нам неизвестен.
-
-Пересобрать данные (из папки `data/`):
-```bash
-python gen_synthetic.py .. synthetic_all.csv      # 85 тем; synthetic.csv — все, кроме 4 тем из holdout_new_topics.csv
-python gen_knowledge_base.py .. knowledge_base.csv holdout_new_topics.csv
-```
-
-## Поиск образца (RAG, `Retriever` в `app/tutor.py`)
-
-- TF-IDF по символьным 4-граммам условия, числа заменены на `0` — похожие задачи с другими числами совпадают.
-- Кандидаты только того же языка и того же вида ответа (верный / неверный); порог сходства условия 0,55 и сходства самого вопроса задачи 0,5 — чтобы «найдите площадь» и «найдите сторону» в одинаковом треугольнике не путались.
-- **«Математические метки»** (`sin`, `log`, `/`, степень, `√`, `|x|`, `<<` и т. п.) у задачи и образца должны совпадать: иначе `sin(3x)` получал образец про производную частного, а `2x + 6 = 0` — про показательное уравнение. Проверка «убираем тему из базы и смотрим, не подсунет ли поиск чужую»: ложных образцов стало меньше (на `check.csv` 4 % вместо 6 %, на темах базы 10 % вместо 13 %), а свою тему поиск находит для 100 из 100 задач `check.csv`.
-- При обучении v4 поиск работал с порогом 0,6 и без меток — эти значения остались по умолчанию в коде, чтобы ноутбук воспроизводил модель; в сервисе новые настройки включены через `ENV` в `Dockerfile`.
-- Образец добавляется к сообщению пользователя одной строкой JSON; поиск занимает ~2 мс, индекс строится за 0,2 с при старте.
-
-## Надёжность сервиса
-
-Официальная проверка ставит 0 за сломанный JSON, ответ не на языке записи, утечку ответа и ответ дольше 30 с. Поэтому:
-- llama-server генерирует по **JSON-схеме** ответа; если схема не поддержана — обычный режим и устойчивый разбор (```json, поиск объекта по скобкам, достройка оборванного ответа, синонимы ключей);
-- ответ не на языке записи или с английскими словами → один повтор с напоминанием, если укладываемся во время; китайские иероглифы вырезаются;
-- подсказки с верным ответом выбрасываются тем же алгоритмом, что у жюри (`app/leak.py`); подсказок 2–4, пустые поля заполняются;
-- лимит времени на генерацию; если модель совсем не справилась — аккуратный шаблон на нужном языке вместо пустого ответа;
-- **`LLAMA_ARG_CACHE_RAM=0`** в `Dockerfile`: llama-server по умолчанию держит кэш промптов в ОЗУ до 8 ГБ. При лимите контейнера 8 ГБ процесс убивался после ~120 запросов подряд, и все дальнейшие ответы становились шаблонами. С отключённым кэшем 338 запросов подряд — память ровно ~970 МБ.
-
-## Результаты
-
-Docker с флагами жюри (`--cpuset-cpus=0-3 --cpus=4 --memory=8g --memory-swap=8g --read-only`), Mac M3 (arm64, без эмуляции). «Близость к эталону» — chrF между ответом модели и эталонным разбором (0–100), наша грубая замена LLM-судьи: `scripts/ref_similarity.py`.
-
-| Версия | JSON | Утечки | Язык | Близость к эталону, check.csv (kk / ru) | Новые темы (kk / ru) | Время ответа |
-| --- | --- | --- | --- | --- | --- | --- |
-| Шаблон организаторов, базовая модель | 59 % | 0 % | 58 % | 10,6 / 27,8 | — | 3,3 с |
-| v2: LoRA на train + synthetic | 100 % | 0 % | 100 % | 67,4 / 88,0 | — | — * |
-| v3: обучение в формате RAG | 100 % | 0 % | 100 % | 98,3 / 99,3 | 34,1 / 35,0 | 2,1 с |
-| v4: +41 тема, 60 % с образцом | 100 % | 0 % | 100 % | 98,9 / 99,7 | 35,6 / 37,8 | 2,2 с |
-| v4 + база поиска | 100 % | 0 % | 100 % | 98,9 / 99,7 | 99,2 / 99,4 | 2,3 с |
-| v4 + база + «метки» в поиске, Q4_K_M | 100 % | 0 % | 100 % | 99,9 / 99,9 | 99,2 / 99,4 | 2,1 с |
-| **v4 + база 163 темы + «метки», Q4_0 (сдаём)** | **100 %** | **0 %** | **100 %** | **99,7 / 99,8** | **99,6 / 99,6** \*\* | **1,8 с** |
-
-\* v2 мерили через эмуляцию x86, время несравнимо.
-
-«Новые темы» — 4 темы, которых не было в обучении (`holdout_new_topics.csv`). В финальной строке их примеры лежат в базе поиска, но не в обучении: модель v4 их не видела и всё равно отвечает по образцу.
-
-\*\* В последней строке «новые темы» — 480 свежих задач (другие числа, чем в базе) по всем 150 темам базы поиска, которых модель не видела при обучении. Скорость финальной версии — **70 токенов/с** (медиана, как считает жюри: токены ответа / время ответа), Q4_K_M давал 56–60. Долгий прогон: 616 запросов подряд в одном контейнере, память не выше 1 ГБ. Последними в базу добавлены 13 простых тем 7–9 классов (скорость равномерного движения, рычаг, проценты, порядок действий и др.): поиск образца для всех задач check.csv и 480 «новых тем» после этого не изменился, а на 52 свежих задачах этих 13 тем близость к эталону 99,6 / 99,7. Затем к 24 частым темам добавлена вторая формулировка условия («Какой ток течёт…» вместо «Найдите силу тока…»): на 54 перефразированных задачах, написанных не по шаблонам базы, образец находится в 25 вместо 15, ответы на check.csv и kb_test не изменились.
-
-Проверка на x86: ноутбук с AMD Ryzen 7 170, Windows 11 + Docker Desktop (WSL 2), те же флаги жюри, три полных прогона `check.csv` подряд — JSON 100 %, утечек 0 %, язык 100 %, среднее время 6,1–6,4 с (p95 до 8,7 с), около 20 токенов/с, память не выше 785 МБ, близость к эталону та же (99,7 / 99,8). Там же нашли, что при клонировании на Windows Git переводит концы строк в CRLF и контейнер не стартует; исправлено файлом `.gitattributes` (скрипты, код и промпт всегда с LF, CSV — байт в байт) и строкой в Dockerfile.
-
-**Честно о слабом месте.** Высокая близость на `check.csv` объясняется тем, что для этих задач находится образец той же темы. На теме, для которой образца нет совсем, модель держит формат и язык (100 %), но диагноз часто неточный (~35). Поэтому мы расширяли базу тем, а не только дообучали модель.
-
-## Как собрать и запустить
-
-```bash
-# model.gguf из релиза -> models/model.gguf
-make docker-build
-make docker-run      # 4 CPU, 8 ГБ
-make docker-bench    # в другом терминале
-```
-
-Демо для живой проверки: `http://localhost:8000/demo` — готовые примеры на русском и казахском или своя задача.
-
-## Внешние модели
-
-Внутри образа работает только Qwen3.5-0.8B, дообученная нами. Синтетические данные составлены с помощью Claude (Anthropic) при разработке — подробнее в [`AI_TOOLS.md`](AI_TOOLS.md).
-
----
-
-*Ниже — исходное описание шаблона организаторов.*
-
-# ИИ-репетитор на локальной модели — каркас для хакатона
-
-Каркас решения для ИИ-хакатона 9–11 декабря 2026. Репетитор получает задачу, верный ответ и неверный ответ ученика и возвращает **путь к решению, не называя ответ**:
-
-```json
-{"diagnosis": "Ты сложил отдельно числители и знаменатели.",
- "hint_steps": ["Дроби складывают только с одинаковым знаменателем", "Найди наименьшее число, которое делится и на 3, и на 4", "Приведи обе дроби к этому знаменателю и сложи числители"],
- "check_question": "Сколько получится 1/2 + 1/2 твоим способом? Похоже на правду?"}
-```
-
-Базовая модель — **Qwen3.5-0.8B**. Дообучение — в **Kaggle на GPU**; итоговое решение — **Docker-образ**, в котором модель работает **на CPU** (8 ГБ RAM, 4 CPU, без сети). Полные требования — в техническом задании.
-
-> Это **каркас**, а не решение. В нём есть сервис, формат ответа, проверка утечек, бенч и данные. Дообучения, слияния весов и сборки GGUF здесь нет — это и есть работа команды.
-
-![AI Hackathon 2026](docs/banner/banner.png)
-
-## Документы хакатона
-
-| Документ | Что внутри |
-| --- | --- |
-| [Положение](docs/POLOZHENIE.md) | Участники, регистрация, расписание, сдача, оценка, призы, правила |
-| [Техническое задание](docs/TZ.md) | Задача, данные, требования к решению, критерии оценки. Документом: [PDF](<docs/ТЗ ИИ-хакатона AI for Education.pdf>), [Word](<docs/ТЗ ИИ-хакатона AI for Education.docx>) |
-| [План проведения](docs/PLAN.md) | Программа трёх дней и ответственные |
-| [Презентация открытия](<docs/AI Hackathon 2026 — открытие.pdf>) | Слайды открытия 9 декабря: зачем этот хакатон, задача и ссылки |
-| [Баннер](docs/banner/banner.html) | Анимированный баннер (откройте в браузере); картинка — `docs/banner/banner.png` |
-
-Вопросы — в Telegram: @Mirceya.
-
-## Что делает команда
-
-1. **Дообучает Qwen3.5-0.8B** на `data/train.csv` (и своих данных, если хотите) в Kaggle-ноутбуке на GPU. Метод любой: LoRA, полное дообучение, дистилляция и т. п.
-2. **Собирает модель для CPU** — один файл GGUF для llama.cpp, кладёт его в `models/model.gguf`. Квантование — на ваш выбор, лишь бы образ укладывался в лимиты ТЗ.
-3. **Улучшает сервис** — промпт, few-shot, постобработку JSON, защиту от утечек в `app/`.
-4. **Проверяет** модель на `data/check.csv` через `bench/run_bench.py`.
-
-Базовая модель без дообучения даёт примерно половину ответов в нужном формате — отправная точка.
-
-## Порядок работы
-
-1. **Шаблон → свой GitHub.** Сделайте форк https://github.com/Pavlentiyys/ai-hackathon-example (или создайте свой репозиторий и залейте туда этот код). Репозиторий должен быть публичным, лицензия — MIT или Apache-2.0.
-2. **Kaggle-ноутбук.** Создайте ноутбук в Kaggle, Accelerator — **GPU T4 x2**, Internet — On. Ноутбук клонирует ваш репозиторий, дообучает модель и сохраняет GGUF в Output. Положите его копию в репозиторий в папку `kaggle/`.
-3. **Сборка.** Скачайте GGUF из Output в `models/model.gguf`, соберите и проверьте образ локально (`make docker-build`, `make docker-run`, `make docker-bench`).
-4. **Релиз с моделью.** `model.gguf` слишком большой для git: создайте в своём репозитории релиз (Releases → Draft a new release) и прикрепите к нему файл `model.gguf`.
-5. **Отчёт.** Каждый прогон бенча (`make bench`, `make docker-bench`) пишет `BENCH_REPORT.md` с метриками модели и её ответами на все задачи, а копию — в `reports/`. Перед сдачей прогоните финальную модель на всём `data/check.csv` (без `--limit`) и закоммитьте `BENCH_REPORT.md`.
-6. **Сдача до 10 декабря, 23:59 — через Google-форму организаторов:** ссылка на репозиторий, ссылка на релиз с `model.gguf`, ссылка на Kaggle-ноутбук и файл `BENCH_REPORT.md` финальной модели. Образ жюри собирает само: клонирует репозиторий (последний коммит до срока), кладёт `model.gguf` из релиза в `models/` и выполняет `docker build`. Ноутбук должен воспроизводить эту модель.
-
-## Базовый образ
-
-`Dockerfile` строится `FROM ghcr.io/pavlentiyys/ai-hackathon-base:latest`. В базовом образе уже есть:
-
-- llama.cpp закреплённой версии (`llama-server`, CPU);
-- Python и зависимости сервиса;
-- базовая модель Qwen3.5-0.8B без дообучения — `/opt/models/base.gguf`. Если `models/model.gguf` нет, контейнер запускает её, так что образ работает даже до дообучения.
-
-Как собран базовый образ — `base/Dockerfile` и `.github/workflows/base-image.yml`.
-
-## Структура
-
-```
-├── app/
-│   ├── tutor.py          # промпт → модель → JSON; бэкенды rule / hf / llamacpp
-│   ├── leak.py           # проверка утечки верного ответа
-│   └── server.py         # HTTP-сервис POST /tutor (FastAPI)
-├── prompts/system.txt    # системный промпт репетитора
-├── bench/run_bench.py    # метрики, ответы модели и отчёт BENCH_REPORT.md
-├── kaggle/               # сюда кладётся ваш Kaggle-ноутбук
-├── data/
-│   ├── train.csv            # обучение: 2000 записей с эталонными ответами
-│   └── check.csv            # проверка модели: 100 записей
-├── models/               # сюда кладётся model.gguf (в git не коммитится)
-├── docker/entrypoint.sh  # запуск llama-server + сервиса в контейнере
-├── base/Dockerfile       # базовый образ организатора (собирается GitHub Actions)
-├── docs/                 # положение, ТЗ, план и баннер хакатона
-├── Dockerfile
-└── Makefile
-```
-
-## Быстрый старт локально (без модели)
-
-```bash
-pip install -r requirements.txt
-make bench        # rule-бэкенд: шаблонные ответы, проверка, что всё работает
-make serve        # сервис на http://localhost:8000
-```
-
-Запрос к сервису:
-
-```bash
-curl -s localhost:8000/tutor -H 'Content-Type: application/json' -d '{
-  "subject": "math", "language": "ru", "task": "Вычислите 1/3 + 1/4",
-  "correct_answer": "7/12", "student_answer": "2/7"}'
-```
-
-## Бэкенды
-
-| `TUTOR_BACKEND` | Где | Что нужно |
+| Stage | Engineering change | Evidence |
 | --- | --- | --- |
-| `rule` | везде | ничего; шаблонный ответ, базовая линия |
-| `hf` | локально, для отладки | `transformers` и `torch`; `MODEL_ID` — имя модели или папка с весами |
-| `llamacpp` | Docker-образ | запущенный llama-server (`LLAMA_URL`) с GGUF-моделью |
+| First prototype | Added synthetic exercises, JSON parsing, language checks and retry logic to the organizer's baseline. | [First notebook](https://github.com/bigmac0056/ai-hackathon-macwin/tree/97e91cf) |
+| v3 | Retrieved worked examples and trained with a 70% example sampling probability. | [Retrieval implementation](https://github.com/bigmac0056/ai-hackathon-macwin/commit/5076070) |
+| v4 | Expanded coverage, matched the final question as well as the problem, and used rank-16 LoRA. | [Hackathon release v1.0](https://github.com/bigmac0056/ai-hackathon-macwin/releases/tag/v1.0) |
+| v5 | Added arithmetic analysis, expanded the training pool to 6,304 records, raised LoRA rank to 32 and quantized token embeddings to Q4_0. | [Notebook](kaggle/train_tutor.ipynb) · [Weights](https://github.com/bigmac0056/ai-hackathon-macwin/releases/tag/v5.0) |
 
-Другие переменные: `FEWSHOT_K` — сколько примеров из CSV подставлять в промпт (по умолчанию 2), `MAX_NEW_TOKENS` — лимит длины ответа (256).
+The project started at AI for Education 2026. The team placed 18th of 46. Feedback from the judges highlighted generic explanations on unfamiliar tasks. That led to two changes after the event. We started testing on problems outside the retrieval pool and added a numerical check of how the student might have reached their answer. [Team retrospective in Russian](archive/ИТОГИ.md)
 
-## Метрики бенча
+## How it works
 
-`python -m bench.run_bench [--csv путь] [--url http://localhost:8000] [--limit N]`
-
-| Метрика | Что значит |
-| --- | --- |
-| Корректный JSON | доля ответов в нужном формате |
-| Утечки ответа | доля ответов, где назван верный ответ; в официальной оценке такая запись получает 0 |
-| Язык записи соблюдён | ответ на казахском для `kk` и на русском для `ru` |
-| Время ответа | среднее и p95; лимит — в среднем до 10 секунд в контейнере 8 ГБ / 4 CPU |
-
-Качество диагноза и подсказок бенч не оценивает: это делает жюри на закрытом наборе после сдачи.
-
-**Отчёт.** После каждого прогона появляется `BENCH_REPORT.md`: коммит, файл модели (размер и SHA-256), метрики с отметкой «в норме», разбивка по предметам и языкам, ответы модели на все задачи с отметками JSON, утечки, языка и времени. История прогонов — в `reports/`. Последний `BENCH_REPORT.md` на полном `data/check.csv` прикладывается к Google-форме и коммитится в репозиторий.
-
-## Данные
-
-Открытые данные хакатона лежат в `data/`. Это задачи уровня старшей школы (11 класс, ЕНТ) и первого курса вуза по математике, физике, химии и информатике, на казахском и русском поровну:
-
-- `train.csv` — 2000 записей с разметкой и эталонными ответами, для обучения;
-- `check.csv` — 100 записей с разметкой: на них команда проверяет модель бенчем.
-
-Задачи в этих файлах и в закрытом наборе жюри не пересекаются. В закрытом наборе есть и темы, которых нет в открытых данных.
-
-Типы задач взяты из открытых источников — учебников OpenStax (Calculus, University Physics, Chemistry 2e; CC BY 4.0), набора MATH (лицензия MIT) и формата заданий ЕНТ; условия составлены заново. Верные ответы вычислены программой, неверные ответы учеников — типичные ошибки по теме (47 типов).
-
-Колонки:
-
-| Колонка | Описание |
-| --- | --- |
-| `id`, `subject`, `language` | номер, предмет (`math`, `physics`, `chemistry`, `informatics`), язык записи (`ru` / `kk`) |
-| `level`, `topic` | уровень («старшая школа» / «вуз») и тема задачи |
-| `task`, `correct_answer`, `student_answer` | задача, верный ответ, ответ ученика |
-| `is_correct`, `error_type` | верен ли ответ ученика, тип ошибки |
-| `ref_diagnosis`, `ref_hints`, `ref_check` | эталонный ответ репетитора (шаги через `\|`); для few-shot и дообучения |
-
-В закрытом наборе жюри только входные колонки: `id`, `subject`, `language`, `task`, `correct_answer`, `student_answer`.
-
-## Сборка образа
-
-```bash
-# models/model.gguf — ваша модель из Kaggle (без неё запустится базовая модель)
-make docker-build
-make docker-run          # в лимитах ТЗ: --cpus=4 --memory=8g
-make docker-bench        # в другом терминале
+```mermaid
+flowchart LR
+    A[Problem and answers] --> B[Arithmetic analysis]
+    A --> C[Example retrieval]
+    B --> D[Prompt]
+    C --> D
+    D --> E[Qwen3.5 via llama.cpp]
+    E --> F[Format and language checks]
+    F --> G[Diagnosis, hints and follow-up]
 ```
 
-Официальный запуск: в изолированной сети, без интернета, с `--cpuset-cpus=0-3 --memory=8g --memory-swap=8g`.
+- **Retrieval.** An inverted character n-gram index searches 6,304 problems across 289 topics in math, physics, chemistry and computer science. The [retriever](app/tutor.py) checks language, answer correctness, mathematical symbols and question similarity.
+- **Training.** The [Kaggle notebook](kaggle/train_tutor.ipynb) trains LoRA for two epochs, with rank 32, alpha 64 and an effective batch of 16. It applies loss to the tutor response and samples retrieved examples with probability 0.4.
+- **Inference.** [FastAPI](app/server.py) calls llama.cpp with a JSON schema. The service checks the response, may retry and can fall back to a template. Numerical matches are hypotheses. Teachers should review the hints before using them in class.
 
-## Лицензия
+## Run locally
 
-MIT
+Requires Python 3.10+, Bash, curl, Make and a recent CPU build of llama.cpp with `llama-server` on your PATH. The benchmark used build b12977.
+
+```bash
+git clone https://github.com/bigmac0056/ai-hackathon-macwin.git
+cd ai-hackathon-macwin
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+make serve
+```
+
+Open [the playground](http://127.0.0.1:8000/demo) or [the API docs](http://127.0.0.1:8000/docs). The first start downloads and verifies the v5 GGUF. A different file at `models/model.gguf` stops installation to protect existing weights. Move it aside before installing v5.
+
+**macOS shortcut** · Install llama.cpp with `brew install llama.cpp`, then double-click [MacWin.command](MacWin.command). It prepares the Python environment and opens port 18005. Press Ctrl+C in Terminal to stop the service.
+
+**Docker on x86-64** · Run `make docker-build` and `make docker-run`. The container uses the organizer's base image and the verified v5 GGUF. The default limits are four CPU cores and 8 GiB RAM.
+
+### API example
+
+```bash
+curl -s http://127.0.0.1:8000/tutor \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":"physics","language":"ru","task":"Вес тела на Земле 490 Н. Найдите массу тела, g = 9,8 м/с².","correct_answer":"50 кг","student_answer":"4802 кг"}'
+```
+
+The response contains `diagnosis`, `hint_steps` and `check_question`. Use `ru` or `kk` with `math`, `physics`, `chemistry` or `informatics`. The UI shows the response source and labels recorded examples separately.
+
+## Reproduce and inspect
+
+| Command or folder | Purpose |
+| --- | --- |
+| `make test` | Check the published metrics, dataset overlap, demo records and basic response behavior without downloading weights |
+| `make bench` | Run 100 questions against the local service on port 8000 and write reports under `reports/` |
+| [Evaluation guide](docs/RESULTS.md) | Repeat the paired v4/v5 runs and inspect limitations |
+| [data/](data/) | Source datasets and synthetic problem generators |
+| [archive/](archive/) | Hackathon drafts, historical runs, teacher edits and quantization experiments |
+
+## Credits and licenses
+
+Team MacWin built this project on the [AI for Education starter](docs/TZ.md). Байсақ Нұржан reviewed Kazakh training examples. [AI tooling and provenance](AI_TOOLS.md) · [MIT code license](LICENSE) · [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [Apache 2.0 model license](models/LICENSE-Qwen.txt) · [Inter Tight font license](app/static/fonts/OFL-LICENSE.txt).

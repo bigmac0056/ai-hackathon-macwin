@@ -20,3 +20,4 @@ prompts/**  text eol=lf
 *.docx      binary
 *.png       binary
 *.woff2     binary
+*.command text eol=lf

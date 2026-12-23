@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacWin · Bilingual AI Tutor</title>
+<meta name="description" content="Explore a local, bilingual AI tutor for Russian and Kazakh. Compare two Qwen models on 160 school problems.">
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css">
+<script defer src="./app.js"></script></head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="#tutor"><img width="36" height="36" src="./mark.svg" alt="">MacWin</a>
+<nav><a href="#tutor" id="home">Playground</a><a href="#benchmarks" id="bench">Benchmarks</a></nav>
+<a class="repo" href="https://github.com/bigmac0056/ai-hackathon-macwin" target="_blank" rel="noopener">GitHub <span>↗</span></a>
+</div></header>
+<main class="wrap">
+<div class="hero"><div><div class="eyebrow"><i></i> QWEN3.5 · 0.8B &nbsp; / &nbsp; CPU INFERENCE</div>
+<h1 id="title">Tutor playground</h1><p id="sub">Explore how a small language model explains mistakes in Russian and Kazakh.</p></div><img src="./hero.svg" alt=""></div>
+<section id="scores" hidden>
+<div class="toolbar"><h2>v4 vs v5</h2><select id="scope" aria-label="Benchmark dataset"><option value="all">All 160 problems</option><option value="eval">60 outside the training pool</option><option value="check">100 familiar problems · check.csv</option><option value="ru">30 outside pool · RU</option><option value="kk">30 outside pool · KK</option></select></div>
+<div id="graphs"></div><details><summary>Method and full metrics</summary><div id="metrics"></div>
+<p>Apple M3 · llama.cpp b12977 · 4 CPU threads · 4,096 context · one warm-up per model. One sequential pass per model, v5 first. Both used the same retrieval, answer analysis and postprocessing code. Time includes retries. Token rate measures decoding only.</p>
+<p>All 100 familiar problems retrieved an example. Only one of the 60 other problems did. The latter have no verbatim matches in the training pool, but were used during development. Format and leak checks do not measure teaching quality.</p>
+<a href="https://github.com/bigmac0056/ai-hackathon-macwin/blob/main/docs/RESULTS.md">Read the evaluation ↗</a></details></section>
+<div class="toolbar" id="picker"><div class="tabs" id="subjects"></div><div class="tabs langs" id="langs"><button data-lang="ru">RU</button><button data-lang="kk">KK</button></div></div>
+<div id="load" role="status">Loading problems…</div>
+<div id="workspace" hidden>
+<form id="problem" class="panel">
+<div class="toolbar"><h2>Problem</h2><span class="pill" id="mode">Recorded example</span></div>
+<div class="pager"><button type="button" id="prev" aria-label="Previous example">←</button><select id="examples" aria-label="Select a problem"></select><button type="button" id="next" aria-label="Next example">→</button></div>
+<div class="fields">
+<label for="task">Question</label><textarea required id="task" rows="3" dir="auto"></textarea>
+<div class="pair"><label>Student answer<input required id="student"></label><label>Correct answer<input required id="correct"></label></div>
+</div>
+<button id="submit" class="cta">Compare with v4 <span>→</span></button>
+<div class="foot" id="foot"></div>
+</form>
+<div id="answers" aria-live="polite"></div>
+</div>
+<footer><span>MacWin &nbsp; / &nbsp; AI for Education 2026</span><a href="https://github.com/bigmac0056/ai-hackathon-macwin#run-locally">Run locally ↗</a></footer>
+</main></body></html>

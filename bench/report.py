@@ -2,7 +2,7 @@
 
 После каждого запуска bench/run_bench.py пишет:
   reports/bench_<дата-время>.md — история всех прогонов;
-  BENCH_REPORT.md               — последний прогон. Команда сдаёт этот файл через Google-форму
+  reports/BENCH_REPORT.md       — последний прогон. Команда сдаёт этот файл через Google-форму
                                   и коммитит его в репозиторий.
 
 В отчёте метрики модели и ответы модели на все задачи прогона.
@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LATEST = ROOT / "BENCH_REPORT.md"
+LATEST = ROOT / "reports" / "BENCH_REPORT.md"
 HISTORY = ROOT / "reports"
 MODEL = ROOT / "models" / "model.gguf"
 
@@ -51,12 +51,14 @@ def _mark(ok: bool) -> str:
 def model_info(url: str | None) -> list[str]:
     backend = "сервис " + url if url else os.getenv("TUTOR_BACKEND", "rule")
     lines = [f"| Режим | {backend} |"]
+    if backend == "rule":
+        return lines
     if MODEL.exists():
         size_mb = MODEL.stat().st_size / 2**20
-        lines.append(f"| Файл модели | `models/model.gguf`, {size_mb:.0f} МБ |")
-        lines.append(f"| SHA-256 модели | `{_sha256(MODEL)}` |")
+        lines.append(f"| Локальный файл | `models/model.gguf`, {size_mb:.0f} МБ |")
+        lines.append(f"| SHA-256 локального файла | `{_sha256(MODEL)}` |")
     else:
-        lines.append("| Файл модели | нет `models/model.gguf` (в контейнере запустится базовая модель) |")
+        lines.append("| Файл модели | нет `models/model.gguf` |")
     return lines
 
 
@@ -85,8 +87,7 @@ def build(metrics: dict, results: list[dict], *, csv_path: str, url: str | None,
         "",
         f"Прогон: {now:%Y-%m-%d %H:%M:%S %Z}. Создан автоматически `bench/run_bench.py`.",
         "",
-        "Команда сдаёт этот файл через Google-форму вместе со ссылками на решение. "
-        "Сдаётся отчёт полного прогона дообученной модели на `data/check.csv`.",
+        "Автоматическая проверка формата и времени. Для удалённого сервиса локальный хеш не подтверждает загруженные веса.",
         "",
         "## Решение",
         "",

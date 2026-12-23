@@ -14,7 +14,9 @@ COPY data/train.csv data/train.csv
 # наши синтетические примеры: по ним сервис тоже ищет похожую задачу (RAG)
 COPY data/synthetic.csv data/synthetic.csv
 COPY data/knowledge_base.csv data/knowledge_base.csv
-COPY models/ models/
+COPY models/model.gguf models/model.gguf
+COPY scripts/model.py scripts/model.py
+RUN python3 scripts/model.py --check
 COPY docker/entrypoint.sh /entrypoint.sh
 # убираем CR на случай клона на Windows с CRLF (иначе «/usr/bin/env: 'bash\r'»)
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh

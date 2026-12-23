@@ -12,7 +12,7 @@
   latency     — время ответа, среднее и p95, секунды
 Качество диагноза и подсказок оценивает жюри на закрытом наборе после сдачи.
 
-После каждого прогона пишется отчёт BENCH_REPORT.md (и копия в reports/):
+После каждого прогона пишется отчёт reports/BENCH_REPORT.md (и копия в reports/):
 метрики модели и её ответы на все задачи. Отчёт полного прогона финальной модели
 команда прикладывает к Google-форме при сдаче и коммитит в репозиторий.
 """
@@ -146,8 +146,7 @@ def main() -> None:
     text = report.build(metrics, results, csv_path=csv_label, url=args.url,
                         full=not args.limit)
     latest, hist = report.save(text)
-    print(f"Отчёт: {latest.name} (копия — {hist.relative_to(latest.parent)}). "
-          f"Закоммитьте BENCH_REPORT.md и приложите его к Google-форме при сдаче.")
+    print(f"Отчёт: {latest} (копия — {hist.name}).")
 
 
 if __name__ == "__main__":
